@@ -1,0 +1,29 @@
+[project]
+name = "palletizer_pusher"
+version = "0.1.0"
+description = "Palletizer pusher service with an integrated real-time monitor"
+authors = [{ name = "Jiapeng Shi", email = "jpeng.shi2000@gmail.com" }]
+requires-python = ">=3.14"
+dependencies = [
+    "pydantic==2.12.5",
+    "pyzmq==27.1.0",
+    "aiomqtt==2.4.0",
+    "toml==0.10.2",
+    "pymongo==4.16.0",
+    "fastapi (>=0.136.1,<0.137.0)",
+    "uvicorn (>=0.46.0,<0.47.0)",
+    "websockets (>=16.0,<17.0)",
+]
+
+[tool.poetry]
+packages = [{ include = "palletizer_pusher", from = "src" }]
+
+[tool.poetry.scripts]
+palletizer-pusher = "palletizer_pusher.main:run"
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[dependency-groups]
+dev = ["pytest==9.0.2", "pytest-asyncio==1.3.0", "pylint==4.0.4"]

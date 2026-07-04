@@ -1,0 +1,168 @@
+# Palletizer3 pusher + monitor config
+#
+# Deploy to /etc/palletizer_pusher/config.toml, or point the
+# PALLETIZER_PUSHER_CONFIG environment variable at this file.
+
+[logger]
+log_dir = "/home/lucidauto/palletizer_pusher/log"
+console_level = "DEBUG"
+file_level = "DEBUG"
+format_text = "%(asctime)s %(message)s"
+format_date = "%Y-%m-%d %H:%M:%S"
+file_prefix = "pusher"
+max_file_size_bytes = 20000000
+max_files = 100
+
+[logger.tags.SYSTEM]
+level = "INFO"
+colour = "GREEN"
+
+[logger.tags.MQTT]
+level = "INFO"
+colour = "PURPLE"
+
+[logger.tags.WARNING]
+level = "WARNING"
+colour = "YELLOW"
+
+[logger.tags.ERROR]
+level = "ERROR"
+colour = "RED"
+
+[logger.tags.ZEROMQ]
+level = "DEBUG"
+colour = "GREY"
+
+# ---------------------------------------------------------------------------
+# GPIO service endpoints (the pusher talks to the GPIO service that owns the
+# physical pins).  Only the ZMQ endpoints are required by the pusher; the pin
+# maps live with the GPIO service itself.
+# ---------------------------------------------------------------------------
+[[gpio.output]]
+name = "box_pusher"
+pin = 23
+active_high = true
+initial_state = false
+
+[[gpio.output]]
+name = "box_blocker"
+pin = 27
+active_high = true
+initial_state = false
+
+[[gpio.output]]
+name = "box_stopper"
+pin = 4
+active_high = true
+initial_state = false
+
+[[gpio.input]]
+name = "box_read_sensor"
+pin = 5
+pull_up = true
+bounce_time_s = 0.05
+reverse = false
+
+[[gpio.input]]
+name = "box_push_sensor"
+pin = 6
+pull_up = true
+bounce_time_s = 0.05
+reverse = false
+
+[[gpio.input]]
+name = "box_stop_sensor"
+pin = 14
+pull_up = true
+bounce_time_s = 0.05
+reverse = false
+
+[[gpio.input]]
+name = "box_fix_sensor"
+pin = 25
+pull_up = true
+bounce_time_s = 0.05
+reverse = false
+
+[[gpio.input]]
+name = "estop"
+pin = 16
+pull_up = true
+bounce_time_s = 0.05
+reverse = false
+
+[[gpio.input]]
+name = "high_limit"
+pin = 8
+pull_up = true
+bounce_time_s = 0.05
+reverse = false
+
+[[gpio.input]]
+name = "low_limit"
+pin = 7
+pull_up = true
+bounce_time_s = 0.05
+reverse = false
+
+[gpio]
+state_publish_interval_s = 0.1
+zmq_gpio_rep_host = "localhost"
+zmq_gpio_rep_port = 5559
+zmq_gpio_pub_host = "localhost"
+zmq_gpio_pub_port = 5560
+log_file_prefix = "gpio"
+mqtt_host = "192.168.20.1"
+mqtt_port = 1883
+mqtt_client = "palletizer3_gpio"
+mqtt_topic = "lucid/gpio/palletizer3"
+keepalive = 60
+
+[mongodb]
+name = "Production MongoDB"
+host = "192.168.70.1"
+port = 27017
+database = "rfid"
+username = "rfidServer"
+password = "Lucid@390"
+entities_collection = "entities"
+product_history_collection = "product_history"
+
+[pusher]
+log_file_prefix = "pusher"
+zmq_main_rep_host = "localhost"
+zmq_main_rep_port = 5561
+zmq_main_pub_host = "localhost"
+zmq_main_pub_port = 5562
+pusher_extend_time_s = 2.0
+state_publish_interval_s = 0.2
+detect_waiting_s = 1.0
+push_waiting_s = 3.0
+push_duration_s = 0.5
+stop_duration_s = 3.0
+debounce_delay_s = 0.5
+long_belt_speed_hz = 20
+short_belt_speed_hz = 14.3
+mqtt_host = "192.168.20.1"
+mqtt_port = 1883
+mqtt_client = "pusher3"
+rfid_topic = "lucid/rfid/192.168.210.17"
+keepalive = 60
+status_publish_interval = 0.5
+read_timeout = 1.0
+history_poll_interval_s = 30.0
+history_window_minutes = 60000
+palletizer_station_name = "Palletizer 3"
+palletizer_station_ip = "192.168.20.26"
+
+# ---------------------------------------------------------------------------
+# Integrated monitor web server.  The monitor reads pusher state in-memory,
+# so no separate ZMQ subscriber is needed anymore.
+# ---------------------------------------------------------------------------
+[monitor]
+host = "0.0.0.0"
+port = 8000
+pusher_id = "3"
+rfid_ip = "192.168.210.17"
+rfid_port = 8000
+websocket_update_interval_s = 1.0

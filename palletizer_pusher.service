@@ -1,0 +1,22 @@
+[Unit]
+Description=Palletizer Pusher Service (with integrated monitor)
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+User=lucidauto
+WorkingDirectory=/home/lucidauto/palletizer_pusher/
+
+Environment=HOME=/home/lucidauto
+Environment=MAMBA_ROOT_PREFIX=/home/lucidauto/micromamba
+Environment=PYTHONUNBUFFERED=1
+
+ExecStart=/bin/bash -lc 'eval "$(micromamba shell hook --shell bash)" && micromamba activate palletizer && exec palletizer-pusher'
+
+Restart=on-failure
+RestartSec=5
+KillMode=process
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target
