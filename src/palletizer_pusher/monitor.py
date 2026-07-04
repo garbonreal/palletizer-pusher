@@ -66,6 +66,8 @@ def build_app(pusher: Pusher) -> FastAPI:
                     await websocket.send_json(state)
 
                 await asyncio.sleep(interval)
+        except asyncio.CancelledError:
+            logger.log("SYSTEM", f"Monitor WS client cancelled {websocket.client}")
         except WebSocketDisconnect:
             logger.log(
                 "SYSTEM", f"Monitor WS client disconnected {websocket.client}"

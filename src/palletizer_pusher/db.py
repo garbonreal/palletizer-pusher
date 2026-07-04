@@ -21,9 +21,6 @@ class MongoDBConnection:
             authSource=config.mongodb.database,
         )
         self.db = self.client.get_database(config.mongodb.database)
-        self.entities = self.db.get_collection(
-            config.mongodb.entities_collection
-        )
         self.product_history = self.db.get_collection(
             config.mongodb.product_history_collection
         )

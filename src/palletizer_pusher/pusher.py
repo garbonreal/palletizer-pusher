@@ -556,6 +556,7 @@ class Pusher:
         ):
             self._pusher_state = PusherStatus.REQUIRED
             self._channel_eligible_tags.clear()
+            self._channel_tags.clear()
             try:
                 await self._set_gpio_output("box_blocker", True)
                 self.log.log("SYSTEM", "Box blocked successfully")

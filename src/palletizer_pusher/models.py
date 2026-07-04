@@ -97,7 +97,6 @@ class MongoDBConfig(pydantic.BaseModel):
     username: str
     password: str
     database: str
-    entities_collection: str
     product_history_collection: str = "product_history"
 
 
