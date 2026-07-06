@@ -101,6 +101,11 @@ class Pusher:
         self._pallet_ready: bool = False
         self._gpio_state_cache: dict[str, bool] = {}
         self._pusher_task = None
+        
+        # Push-retraction state tracking
+        self._push_start_time: Optional[datetime] = None
+        self._retraction_task = None
+        self._retraction_attempt: int = 0
 
         self._long_belt_speed_hz = pusher_config.long_belt_speed_hz
         self._short_belt_speed_hz = pusher_config.short_belt_speed_hz
@@ -261,6 +266,17 @@ class Pusher:
 
     async def cleanup_outputs(self) -> None:
         """Cleanup resources if needed."""
+        # Cancel retraction task if active
+        if self._retraction_task and not self._retraction_task.done():
+            self._retraction_task.cancel()
+            try:
+                await self._retraction_task
+            except asyncio.CancelledError:
+                pass
+            finally:
+                self._retraction_task = None
+                self._push_start_time = None
+        
         for name in ("box_pusher", "box_blocker", "box_stopper"):
             try:
                 await self._set_gpio_output(name, False)
@@ -342,6 +358,19 @@ class Pusher:
         finally:
             self._pusher_task = None
 
+    def _on_retraction_task_done(self, task: asyncio.Task) -> None:
+        try:
+            task.result()
+        except asyncio.CancelledError:
+            self.log.log("SYSTEM", "Retraction task cancelled")
+            self._push_start_time = None
+            self._retraction_task = None
+        except Exception as e:
+            self.log.log("ERROR", f"Retraction task failed: {e}")
+            self._process_error_event.set()
+            self._push_start_time = None
+            self._retraction_task = None
+
     async def eligible_tag_cache_refresher(self) -> None:
         self.log.log("SYSTEM", "Eligible RFID cache refresher started")
         try:
@@ -405,6 +434,7 @@ class Pusher:
             and not gpio["box_stop_sensor"]
             and not gpio["box_stopper"]
         ):
+            # Step 1: Push box by box_pusher True
             try:
                 await self._set_gpio_output("box_pusher", True)
             except Exception as e:
@@ -416,6 +446,7 @@ class Pusher:
             # Should be very short
             await asyncio.sleep(self._pusher_config.push_duration_s)
 
+            # Step 2: Drag box by box_blocker False
             try:
                 await self._set_gpio_output("box_blocker", False)
             except Exception as e:
@@ -424,9 +455,45 @@ class Pusher:
                     f"Failed to reset box_blocker: {e}"
                 ) from e
 
+            # Step 3: Start to find chance to retract box_pusher
+            self._pusher_state = PusherStatus.PUSHED
+            self.log.log("SYSTEM", "Box pushed successfully")
+
+            self._push_start_time = datetime.now()
+            self._retraction_attempt = 0
+            self._retraction_task = asyncio.create_task(
+                self._handle_push_retraction()
+            )
+            self._retraction_task.add_done_callback(self._on_retraction_task_done)
+            
+            return
+        else:
+            self._error("Box push sensor in unexpected state")
+            raise RuntimeError("Box push sensor in unexpected state")
+
+    async def _handle_box_fix(self, gpio: dict):
+        if not gpio["box_stopper"]:
+            try:
+                await self._set_gpio_output("box_stopper", True)
+            except Exception as e:
+                self._error(f"Failed to set box_stopper: {e}")
+                raise RuntimeError(
+                    f"Failed to set box_stopper: {e}"
+                ) from e
+
+            # short delay to ensure gpio state stabilizes
+            await asyncio.sleep(self._pusher_config.stop_duration_s)
+
+            self.log.log("SYSTEM", "Box fixed successfully")
+            self._pusher_state = PusherStatus.STOPPED
+
             if self._curr_tag:
                 try:
                     await append_palletizer_event(self._curr_tag[0])
+                    self.log.log(
+                        "SYSTEM",
+                        f"Appended palletizer event for tag_id={self._curr_tag[0]}"
+                    )
                 except Exception as e:
                     self.log.log(
                         "ERROR",
@@ -451,36 +518,6 @@ class Pusher:
 
             self._curr_tag = None
 
-            self._pusher_state = PusherStatus.PUSHED
-            self.log.log("SYSTEM", "Box pushed successfully")
-            return
-        else:
-            self._error("Box push sensor in unexpected state")
-            raise RuntimeError("Box push sensor in unexpected state")
-
-    async def _handle_box_fix(self, gpio: dict):
-        if gpio["box_pusher"] and not gpio["box_stopper"]:
-            try:
-                await self._set_gpio_output("box_pusher", False)
-            except Exception as e:
-                self._error(f"Failed to set box_pusher: {e}")
-                raise RuntimeError(
-                    f"Failed to set box_pusher: {e}"
-                ) from e
-
-            try:
-                await self._set_gpio_output("box_stopper", True)
-            except Exception as e:
-                self._error(f"Failed to set box_stopper: {e}")
-                raise RuntimeError(
-                    f"Failed to set box_stopper: {e}"
-                ) from e
-
-            # short delay to ensure gpio state stabilizes
-            await asyncio.sleep(self._pusher_config.stop_duration_s)
-
-            self.log.log("SYSTEM", "Box fixed successfully")
-            self._pusher_state = PusherStatus.STOPPED
             return
         else:
             self._error("Box stop sensor in unexpected state")
@@ -502,6 +539,110 @@ class Pusher:
         self.log.log("SYSTEM", "Box refixed successfully")
         self._pusher_state = PusherStatus.STOPPED
         return
+
+    async def _handle_push_retraction(self):
+        """Automatically retract pusher after push.
+        
+        Logic:
+        1. Wait for box_stop_sensor to trigger or 5s timeout
+        2. Attempt to retract (check that box_read_sensor and box_push_sensor are off)
+        3. If conditions not met, wait 1s and retry (max 5 attempts)
+        4. If all retries fail, enter ERROR state
+        5. Also monitor for PUSHED timeout (6s) - if timeout occurs, enter ERROR
+        """
+        try:
+            # Record when push started for timeout tracking
+            if self._push_start_time is None:
+                self._push_start_time = datetime.now()
+            
+            # Wait for box_stop_sensor to trigger or 5s timeout
+            timeout_seconds = 5
+            elapsed = 0
+            check_interval = 0.1
+            
+            self.log.log(
+                "SYSTEM",
+                "Push retraction task started, waiting for box_stop_sensor or 5s timeout"
+            )
+            
+            while elapsed < timeout_seconds:
+                # Check if we've exceeded the 6s PUSHED timeout
+                push_elapsed = (datetime.now() - self._push_start_time).total_seconds()
+                if push_elapsed > 5:
+                    self._error(
+                        "Box entered PUSHED state for more " \
+                        f"than {timeout_seconds} seconds without reaching STOPPED"
+                    )
+                    raise RuntimeError(f"PUSHED state timeout ({timeout_seconds}s)")
+                
+                # Check if box_stop_sensor is triggered
+                if self._gpio_state_cache.get("box_stop_sensor"):
+                    self.log.log(
+                        "SYSTEM",
+                        "box_stop_sensor triggered, starting retraction"
+                    )
+                    break
+                
+                await asyncio.sleep(check_interval)
+                elapsed += check_interval
+            
+            self.log.log("SYSTEM", "Attempting to retract pusher...")
+            
+            # Now attempt retraction with retry logic
+            max_retries = 5
+            retry_count = 0
+            push_elapsed = (datetime.now() - self._push_start_time).total_seconds()
+            
+            while retry_count < max_retries:
+                # Check timeout again before each retry
+                push_elapsed = (datetime.now() - self._push_start_time).total_seconds()
+                if push_elapsed > timeout_seconds * 2:
+                    self._error(
+                        f"Box entered PUSHED state for more than {2*timeout_seconds}" \
+                        f" seconds without reaching STOPPED (retry attempt {retry_count + 1})"
+                    )
+                    raise RuntimeError("PUSHED state timeout during retraction attempts")
+                
+                # Check if both sensors are off
+                if (
+                    not self._gpio_state_cache.get("box_read_sensor")
+                    and not self._gpio_state_cache.get("box_push_sensor")
+                ):
+                    self.log.log("SYSTEM", "Sensors clear, proceeding with retraction")
+                    try:
+                        await self._set_gpio_output("box_pusher", False)
+                        self.log.log("SYSTEM", "box_pusher set to False successfully")
+                    except Exception as e:
+                        self._error(f"Failed to retract box_pusher: {e}")
+                        raise RuntimeError(f"Failed to retract box_pusher: {e}") from e
+                    return
+                else:
+                    # Sensors not clear yet
+                    retry_count += 1
+                    if retry_count < max_retries:
+                        self.log.log(
+                            "WARNING",
+                            f"Sensors not clear yet (box_read_sensor={self._gpio_state_cache.get('box_read_sensor')}, "
+                            f"box_push_sensor={self._gpio_state_cache.get('box_push_sensor')}). "
+                            f"Retry {retry_count}/{max_retries} after 1s"
+                        )
+                        await asyncio.sleep(1)
+                    else:
+                        self._error(
+                            f"Failed to retract pusher after {max_retries} attempts - sensors not clear"
+                        )
+                        raise RuntimeError(
+                            f"Failed to retract pusher after {max_retries} attempts - sensors still not clear"
+                        )
+        
+        except asyncio.CancelledError:
+            self.log.log("SYSTEM", "Push retraction task cancelled")
+            self._push_start_time = None
+            raise
+        except Exception as e:
+            self.log.log("ERROR", f"Push retraction error: {e}")
+            self._push_start_time = None
+            raise
 
     async def _handle_box_detect(self, gpio: dict):
         if len(self._channel_eligible_tags) > 0:
@@ -597,6 +738,20 @@ class Pusher:
                 "WARNING",
                 "Pusher task cancellation requested but no active task found"
             )
+        
+        # Also cancel retraction task if active
+        if self._retraction_task and not self._retraction_task.done():
+            self.log.log("SYSTEM", "Cancelling active retraction task")
+            self._retraction_task.cancel()
+            try:
+                await self._retraction_task
+            except asyncio.CancelledError:
+                pass
+            except Exception as e:
+                self.log.log("ERROR", f"Retraction task error during cancellation: {e}")
+            finally:
+                self._retraction_task = None
+                self._push_start_time = None
 
     async def _events_handler(self) -> None:
         """Handle GPIO events from GPIO service."""
